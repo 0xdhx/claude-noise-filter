@@ -1,0 +1,32 @@
+# Validates the marketplace and the mod, and runs the mod's tests, on one pinned Claude Code build.
+# Neither command needs a login. Bump CC_VERSION by hand after checking a newer build.
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CC_VERSION: "2.1.346"
+      DISABLE_AUTOUPDATER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Claude Code at the pinned build
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash -s "$CC_VERSION"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: The build is the pinned one
+        run: claude --version | grep -q "^${CC_VERSION} "
+      - name: Validate the marketplace
+        run: claude plugin validate .
+      - name: Validate the mod (with the plugin directory's checks)
+        run: claude plugin validate --profile directory noise
+      - name: Test the mod
+        run: claude plugin test noise

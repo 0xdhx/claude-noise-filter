@@ -1,0 +1,12 @@
+{
+  "name": "claude-noise-filter",
+  "owner": { "name": "0xdhx" },
+  "metadata": { "description": "noise: a calmer Claude Code transcript. Edits, shell calls and progress notes fold to one clickable line each." },
+  "plugins": [
+    {
+      "name": "noise",
+      "source": "./noise",
+      "description": "Calm transcript: edits, Bash calls and progress notes draw as one line each (click to open), stacked by tool; questions and other sessions' messages are formatted; bookkeeping rows hide; /noise opens a switch for each"
+    }
+  ]
+}
