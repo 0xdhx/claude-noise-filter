@@ -25,18 +25,19 @@ The one-line install needs Claude Code 2.1.275 or later. The mod is tested on 2.
 | Row | With noise |
 | --- | --- |
 | Edit, Write, NotebookEdit | One line: the file and its `+` / `-` counts. Edits to one file with nothing between them are one line for the run. |
-| Bash | One line saying what the command did; its output opens on a click. Calls of one tool stack under its name. |
-| Progress notes (the short summaries between tool calls) | One dim line each. |
+| Bash | One line saying what the command did and the file it changed; its output opens on a click. Calls of one tool stack under its name. On a narrow screen the description gives way before the file's name does. |
+| Progress notes (the short summaries between tool calls) | Dim, two lines at most. |
 | A question Claude asked you | The question, its options numbered, your answer marked. |
 | A message from another session or agent | The sender and the whole text, at normal brightness. |
 | Tool search, task list and skill rows; the count line of a finished run with no failures | Hidden. |
+| The count line of a run with a failure (`Ran 6 shell commands · 1 failed`) | Kept, with each call that failed named under it: `⎿ ✗ Bash Run the probe · exit 3`. |
 
 These always draw as Claude Code draws them: a call that failed or was interrupted, a call still running, and everything in the full view (`ctrl+o`, `--verbose`).
 
 ## Controls
 
 - **Click** a folded line to open it. `▴ fold` under the opened rows closes them.
-- **`/noise`** opens a panel with a switch for each row kind above, and a text width (full screen, 120, 100 or 80 columns).
+- **`/noise`** opens a panel with a switch for each row kind above, and a text width (full screen, 120, 100 or 80 columns). A reply that holds a table keeps the full width: Claude Code sizes a table to the screen, and no mod can narrow one.
 - **`/noise off`** draws everything as Claude Code does. **`/noise calm`** turns it back on. Both are kept across sessions.
 - **`/noise status`** says which is in force.
 

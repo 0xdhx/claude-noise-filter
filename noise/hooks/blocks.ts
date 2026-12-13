@@ -4,7 +4,7 @@ import { DRAWN_DOORS, editPath } from './runs.ts'
 // Pure: where each one-line row sits among its neighbours. A block is a stretch of rows this mod draws
 // (or hides) with no reply, prompt or engine-drawn row between them. Its first row has a blank line
 // above it; a call under another of the same tool draws an arrow in place of the tool's name, across
-// the notes between them.
+// the notes between them. A background task's notice is such an engine-drawn row.
 //
 // Fed as runs.ts is: from `session.append` rows as they are stored, or from the conversation after a
 // load. A Bash call takes a row of its own only where it changed files; the engine folds the others
@@ -119,12 +119,19 @@ export function feed(blocks: Blocks, e: { door: string; message: { type: string;
   return ids
 }
 
+// A background task's notice is no message of the conversation: read back, it is text added to the
+// result it arrived with, in a <system-reminder> (lab 2.1.346). The engine draws it as a row of its own.
+const NOTICE = /<system-reminder>[^<]*<task-notification>\s*<task-id>/
+const saidIn = (content: unknown): string => typeof content === 'string' ? content
+  : Array.isArray(content) ? content.map((c) => (isRecord(c) && typeof c.text === 'string' ? c.text : '')).join('\n') : ''
+const holdsNotice = (content: readonly unknown[]): boolean => content.some((b) => isRecord(b) && b.type === 'tool_result' && NOTICE.test(saidIn(b.content)))
+
 /** The blocks of a conversation read back, oldest first: its messages in API form, and each call's outcome. */
 export function readBack(messages: readonly { role: string; content: readonly unknown[] }[], outcomes: ReadonlyMap<string, Outcome>): Blocks {
   const blocks = new Blocks()
   for (const m of messages) {
     const isResults = m.content.some((b) => isRecord(b) && b.type === 'tool_result')
-    if (m.role === 'user' && !isResults) blocks.wall()
+    if (m.role === 'user' && (!isResults || holdsNotice(m.content))) blocks.wall()
     if (m.role === 'assistant') for (const b of m.content) blocks.say(b)
   }
   for (const [id, o] of outcomes) blocks.record(id, o)

@@ -1,5 +1,5 @@
 import { test, expect } from 'claude-code/testing'
-import { countPatch, lineCount, shortPath, headerOf, headerText, bashChange, bashEdits, bashTitle, countCell, cutStart, cutTo, withoutBashEdits, statOf } from '../hooks/lines.ts'
+import { countPatch, lineCount, shortPath, headerOf, headerText, bashChange, bashEdits, bashTitle, countCell, cutStart, cutTo, failedTitle, fitParts, hasTable, twoRows, withoutBashEdits, statOf } from '../hooks/lines.ts'
 import { answered, unanswered } from '../hooks/answers.ts'
 import { noteId, readBack } from '../hooks/blocks.ts'
 import { readOff } from '../hooks/switches.ts'
@@ -483,11 +483,13 @@ test('a Bash line and a progress note fit the width of the screen, the counts at
   const viewport = { columns: 44, rows: 40 }
   let ui = await $.ui.mount({ ...bash('w1', { input: { command: 'x', description: 'A description far too long for this narrow screen' } }), viewport } as any)
   const line = (await ui.find({ type: 'Button', key: 'noise-open-w1' }))?.text ?? ''
-  expect(line).toBe('● Bash A description far too lo…    +3   -1')
+  // The files it changed stay on the row: the description gives way, not they.
+  expect(line).toBe('● Bash A description… · 2 files     +3   -1')
   expect(line.length <= 43).toBe(true)
   await ui.unmount()
   ui = await $.ui.mount({ ...said('w2', { isSummary: true }), viewport: { columns: 20, rows: 40 } })
-  expect((await ui.find({ type: 'Button', key: 'noise-open-w2' }))?.text).toBe('· Local claims che…')
+  // A note takes a second row, under its own text, before it is cut.
+  expect((await ui.find({ type: 'Button', key: 'noise-open-w2' }))?.text).toBe('· Local claims\n  check out, so I…')
   await ui.unmount()
 })
 
@@ -706,6 +708,79 @@ test('a conversation read back seats its rows as they were', () => {
   ])
   expect(b.places('c', () => false).get('c')).toEqual({ isFirst: true, isNamed: true, needs: [] })
   expect(b.heads()).toEqual(['a', 'c'])
+  // A background task's notice, read back, is text in the result it came with; the engine draws it as
+  // a row, so the call after it starts a block. A plain reminder in a result is no row.
+  const notice = 'fg-done\n<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\nAn automated event.\n\n<task-notification>\n<task-id>b1</task-id>\n</task-notification>\n</system-reminder>'
+  const n = readBack([
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'a', name: 'Bash', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: notice }] },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'b', name: 'Bash', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b', content: [{ type: 'text', text: 'out\n<system-reminder>\nA plain reminder.\n</system-reminder>' }] }] },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'c', name: 'Bash', input: {} }] },
+  ], new Map([['a', 'row'], ['b', 'row'], ['c', 'row']] as const))
+  expect(n.places('b', () => false).get('b')).toEqual({ isFirst: true, isNamed: true, needs: [] })
+  expect(n.places('c', () => false).get('c')).toEqual({ isFirst: false, isNamed: false, needs: ['bash'] })
+  expect(n.heads()).toEqual(['a', 'b'])
+})
+
+test('pure: a tight row keeps its tail, a note takes two rows, a table is told from a rule, a failed call is named', () => {
+  const file = { text: ' · 2026-11-12-faab-review-rulings.md', isDim: true }
+  expect(fitParts([{ text: 'ls' }, { text: ' · a.md', isDim: true }], 43)).toEqual(['ls', ' · a.md'])
+  // 43 cells, both too long: the tail keeps two fifths (17), cut at its start; the description takes the rest.
+  expect(fitParts([{ text: 'Rewrite the ruling and commit it' }, file], 43)).toEqual(['Rewrite the ruling and co…', ' · …ew-rulings.md'])
+  // A short description leaves the tail more than its share.
+  expect(fitParts([{ text: 'Fix' }, file], 30)).toEqual(['Fix', ' · …-faab-review-rulings.md'])
+  // A short tail stays whole; a path before it is cut at its start. Under six cells the tail goes, and
+  // the description takes the row.
+  expect(fitParts([{ text: 'src/deep/down/file.ts', color: 'cyan' }, { text: ' · new file', isDim: true }], 20)).toEqual(['…/file.ts', ' · new file'])
+  expect(fitParts([{ text: 'A long description here' }, { text: ' · some-file.md', isDim: true }], 8)).toEqual(['A long…', ''])
+
+  expect(twoRows('· Short.', 20, '  ')).toEqual(['· Short.'])
+  expect(twoRows('· The row matches the script exactly, at 1.569, but on the few rival rows it does not hold', 40, '  ')).toEqual(['· The row matches the script exactly, at', '  1.569, but on the few rival rows it d…'])
+  expect(twoRows('· ' + 'x'.repeat(50), 20, '  ')).toEqual(['· ' + 'x'.repeat(18), '  ' + 'x'.repeat(17) + '…'])
+
+  expect(hasTable('| a | b |\n|---|---|\n| 1 | 2 |')).toBe(true)
+  expect(hasTable('Text.\n\na | b\n--- | :---:\n1 | 2')).toBe(true)
+  expect(hasTable('A rule:\n\n---\n\n- an item | with a pipe')).toBe(false)
+
+  const call = (tool: string, input: unknown, extra: Record<string, unknown> = {}) => ({ tool, input, ...extra })
+  expect(failedTitle(call('Bash', { command: 'x', description: 'Audit the ledger' }, { output: 'Error: Exit code 2\nboom' }))).toBe('Bash Audit the ledger · exit 2')
+  expect(failedTitle(call('Bash', { command: 'make all\nmake test' }, { output: { stderr: 'no', note: 'Exit code 127' } }))).toBe('Bash make all · exit 127')
+  expect(failedTitle(call('Read', { file_path: '/repo/src/a.ts' }, { isInterrupted: true }), '/repo')).toBe('Read src/a.ts · interrupted')
+  expect(failedTitle(call('Grep', { pattern: 'TODO' }))).toBe('Grep TODO')
+  expect(failedTitle(call('Mystery', 7))).toBe('Mystery')
+})
+
+test('a count line with a failure keeps the engine\'s line and names the calls that failed, three at most', async ($, on) => {
+  engine(on)
+  await start($, on)
+  const call = (tool: string, input: unknown, extra: Record<string, unknown> = {}) => ({ tool, input, isRunning: false, isErrored: false, isInterrupted: false, ...extra })
+  const group = (calls: unknown[], extra: Record<string, unknown> = {}) => ({
+    plugin: 'noise', component: 'ToolGroup', requestId: 'gf', surface: 'terminal', viewport: { columns: 60, rows: 40 },
+    props: { calls, isActive: false, isExpanded: false, isCallsOnly: false, ...extra },
+  }) as any
+  // The rows under the engine's line, as drawn.
+  const named = async (ui: any) => (await ui.findAll({ type: 'Text', text: '⎿' })).map((x: any) => flat(x.text))
+  const bad = (n: number) => call('Bash', { command: 'x', description: `Audit ${n}` }, { isErrored: true, output: `Error: Exit code ${n}` })
+  let ui = await $.ui.mount(group([call('Bash', { command: 'ls', description: 'List it' }), bad(2), call('Read', { file_path: '/repo/src/a.ts' }, { isInterrupted: true })]))
+  expect((await ui.find({ type: 'Text', text: 'engine' }))?.text).toBe('engine')
+  expect(await named(ui)).toEqual(['⎿ ✗ Bash Audit 2 · exit 2', '⎿ ✗ Read src/a.ts · interrupted'])
+  await ui.unmount()
+
+  ui = await $.ui.mount(group([bad(1), bad(2), bad(3), bad(4), bad(5)]))
+  expect(await named(ui)).toEqual(['⎿ ✗ Bash Audit 1 · exit 1', '⎿ ✗ Bash Audit 2 · exit 2', '⎿ ✗ Bash Audit 3 · exit 3', '⎿ and 2 more'])
+  await ui.unmount()
+
+  // A live run, the full view, and a run that holds some other row but no failure, are the engine's alone.
+  for (const extra of [{ isActive: true }, { isExpanded: true }]) {
+    ui = await $.ui.mount(group([bad(2)], extra))
+    expect(await named(ui)).toEqual([])
+    await ui.unmount()
+  }
+  ui = await $.ui.mount(group([call('Bash', { command: 'ls' })]))
+  expect((await ui.find({ type: 'Text', text: 'engine' }))?.text).toBe('engine')
+  expect(await named(ui)).toEqual([])
+  await ui.unmount()
 })
 
 test('pure: counts in four cells, and a path cut at its start', () => {
@@ -739,6 +814,9 @@ test('the panel steps the text width, which narrows replies and one-line rows on
   const ui = await $.ui.mount({ ...bash('v4'), ...wide } as any)
   expect((await ui.find({ type: 'Button' }))?.text.length).toBe(99)
   await ui.unmount()
+  // A reply that holds a table is not narrowed: the engine lays the table out for the screen.
+  expect(await spare({ ...said('v6', { text: 'Two options.\n\n| Option | Buys |\n| --- | --- |\n| A | time |\n\nPick one.' }), ...wide })).toBe(undefined)
+  expect(await spare({ ...said('v7', { text: 'No table here, only a rule:\n\n---\n\nand prose.' }), ...wide })).toBe(50)
   await noise($, 'off')
   expect(await spare({ ...said('v5'), ...wide })).toBe(undefined)
 })

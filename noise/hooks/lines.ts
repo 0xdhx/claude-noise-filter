@@ -167,6 +167,80 @@ export function cutStart(path: string, room: number): string {
   return chars.length <= room ? path : `…${chars.slice(chars.length - Math.max(0, room - 1)).join('')}`
 }
 
+const len = (s: string): number => [...s].length
+
+export type Part = { text: string; color?: 'cyan'; isDim?: boolean }
+
+/** A row's tail (` · name`) cut after its separator and at its start, so the end of a name stays. */
+function cutTail(text: string, room: number): string {
+  if (len(text) <= room) return text
+  if (room < 6) return ''
+  const lead = text.startsWith(' · ') ? ' · ' : ''
+  return `${lead}${cutStart(text.slice(lead.length), room - lead.length)}`
+}
+
+/**
+ * A one-line row's parts cut to `room` cells. The dim tail (the file a call changed, how many, `new
+ * file`) keeps two fifths of the row, or twelve cells where that is more, or whatever the text before
+ * it leaves; never over three fifths while that text is cut. It is cut at its start, not dropped: on a
+ * narrow screen the file is what a reader cannot open the row to find.
+ */
+export function fitParts(parts: readonly Part[], room: number): string[] {
+  const total = parts.reduce((n, p) => n + len(p.text), 0)
+  if (total <= room) return parts.map((p) => p.text)
+  const dimWant = parts.reduce((n, p) => n + (p.isDim ? len(p.text) : 0), 0)
+  const left = room - (total - dimWant)
+  const dimShare = Math.min(dimWant, Math.max(Math.floor(room * 0.6), left), Math.max(Math.floor(room * 0.4), left, 12))
+  let dimRoom = dimShare
+  const tails = parts.map((p) => {
+    if (!p.isDim) return undefined
+    const t = cutTail(p.text, dimRoom)
+    dimRoom -= len(t)
+    return t
+  })
+  // What a tail did not take (one dropped for want of six cells) goes back to the text before it.
+  let mainRoom = room - tails.reduce((n, t) => n + (t === undefined ? 0 : len(t)), 0)
+  return parts.map((p, i) => {
+    const tail = tails[i]
+    if (tail !== undefined) return tail
+    const t = len(p.text) <= mainRoom ? p.text : p.color === 'cyan' ? cutStart(p.text, mainRoom) : cutTo(p.text, mainRoom)
+    mainRoom -= len(t)
+    return t
+  })
+}
+
+/**
+ * A text in at most two rows of `room` cells, broken at a space where one is near the edge. The second
+ * row starts with `indent` and ends in an ellipsis where text is left over.
+ */
+export function twoRows(text: string, room: number, indent: string): string[] {
+  const chars = [...text]
+  if (chars.length <= room) return [text]
+  const space = chars.lastIndexOf(' ', room)
+  const at = space >= room * 0.6 ? space : room
+  return [chars.slice(0, at).join('').trimEnd(), cutTo(`${indent}${chars.slice(at).join('').trimStart()}`, room)]
+}
+
+// A table's rule row: dashes split by a pipe, as under its header.
+const TABLE_RULE = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/m
+
+/** Whether markdown holds a table. The engine sizes one to the screen, whatever holds it (lab 2.1.346). */
+export const hasTable = (text: string): boolean => TABLE_RULE.test(text)
+
+/** A failed call in one line: its tool, what it was to do, and how it ended where the result says. */
+export function failedTitle(call: { tool: string; input: unknown; isInterrupted?: boolean; output?: unknown }, cwd?: string, home?: string): string {
+  const input = isRecord(call.input) ? call.input : {}
+  const path = typeof input.file_path === 'string' ? input.file_path : typeof input.path === 'string' ? input.path : undefined
+  const what = call.tool === 'Bash' ? bashTitle(input)
+    : path !== undefined ? shortPath(path, cwd, home)
+    : typeof input.pattern === 'string' ? input.pattern
+    : typeof input.description === 'string' ? input.description : ''
+  const said = typeof call.output === 'string' ? call.output : isRecord(call.output) ? JSON.stringify(call.output) : ''
+  const exit = /\bexit code (\d+)\b/i.exec(said)
+  const how = call.isInterrupted === true ? 'interrupted' : exit ? `exit ${exit[1]}` : ''
+  return [`${call.tool} ${what.split('\n')[0] ?? ''}`.trim(), how].filter((s) => s !== '').join(' · ')
+}
+
 /** A line count in four cells, right-aligned: ` +38`, `-999`, ` +1k`; blank for none. */
 export function countCell(sign: '+' | '-', n: number | undefined): string {
   if (!n) return '    '

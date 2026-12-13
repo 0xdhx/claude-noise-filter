@@ -4,19 +4,21 @@ import { answered, asked, unanswered } from './answers.ts'
 import type { Answered } from './answers.ts'
 import { Blocks, feed, noteId, readBack } from './blocks.ts'
 import type { Outcome } from './blocks.ts'
-import { bashChange, bashEdits, bashTitle, countCell, cutStart, cutTo, headerOf, runHeader, statOf, withoutBashEdits } from './lines.ts'
-import type { Header } from './lines.ts'
+import { bashChange, bashEdits, bashTitle, countCell, cutTo, failedTitle, fitParts, hasTable, headerOf, runHeader, statOf, twoRows, withoutBashEdits } from './lines.ts'
+import type { Header, Part } from './lines.ts'
 import { Runs, stepsOfAppend } from './runs.ts'
 import { SWITCHES, flip, readOff } from './switches.ts'
 
 // Levels: `calm` (default) draws a finished Edit/Write/NotebookEdit or Bash call as one line, its result
 // hidden: `● Bash <what it did>   +a -d`, and under a call of the same tool an arrow in place of the name
 // (blocks.ts). Edits to one file with nothing drawn between them are one line for the run (runs.ts). It
-// draws a summary of the model's thinking as one dim line, a question with its options and answer (or that
-// it was declined), and another session's message bright; it hides the bookkeeping tools' rows and the
-// count line of a finished, failure-free run of calls. Each has a switch in the panel `/noise` opens
-// (switches.ts), as does the width text keeps to; with `Bash calls` off, the file diffs a command made
-// itself fold to one line a file under its output. `off` draws as the engine does. Every level passes a
+// draws a summary of the model's thinking dim, in two lines at most, a question with its options and
+// answer (or that it was declined), and another session's message bright; it hides the bookkeeping tools'
+// rows and the count line of a finished, failure-free run of calls, and under one with a failure it names
+// the call that failed. Each has a switch in the panel `/noise` opens (switches.ts), as does the width
+// text keeps to (a reply that holds a table is left at the screen's: the engine sizes a table to the
+// screen); with `Bash calls` off, the file diffs a command made itself fold to one line a file under its
+// output. `off` draws as the engine does. Every level passes a
 // row the view shows in full (ctrl+o, --verbose: isExpanded) and a failed or interrupted call.
 // DHX_MODS_OFF=1 passes everything, over whatever level and switches are saved; the panel and a
 // `/noise` answer say so while it is set.
@@ -213,15 +215,16 @@ export const register: Register = (on) => {
   // ---- A summary of the model's thinking between two calls: one dim line, a click opens it. A reply's
   // text keeps to the width set.
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
-    if (e.props.isSummary !== true) return narrowed($, e, await next(e))
+    if (e.props.isSummary !== true) return narrowed($, e, await next(e), e.props.text)
     if (!isOn('notes') || open.has(e.requestId)) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
     const at = placed(noteId(e.props.text))
     const lead = at.isNamed ? '· ' : '     · '
+    const rows = twoRows(`${lead}${e.props.text.replace(/\s+/g, ' ').trim()}`, roomOf(e), ' '.repeat(lead.length))
     return (
       <Box marginTop={at.isFirst ? 1 : 0}>
         <Button key={`noise-open-${e.requestId}`} plain onPress={() => flipOpen($, e.requestId)}>
-          <Text dimColor>{cutTo(`${lead}${e.props.text.replace(/\s+/g, ' ').trim()}`, roomOf(e))}</Text>
+          <Text dimColor>{rows.join('\n')}</Text>
         </Button>
       </Box>
     )
@@ -236,13 +239,13 @@ export const register: Register = (on) => {
       return unanswered(e.props.output) ? <Box display="none" /> : next(e)
     }
     const all = answered(e.props.output)
-    return all ? narrowed($, e, questions($, e, all)) : next(e)
+    return all ? narrowed($, e, questions($, e, all), all.map((q) => q.question).join('\n')) : next(e)
   })
   on('ui.render', { component: 'ToolUse', props: { tool: 'AskUserQuestion' } }, async ($, e, next) => {
     const how = e.props.isErrored ? unanswered(e.props.output) : undefined
     const all = how ? asked(e.props.input) : undefined
     if (!all || e.props.isExpanded || !isOn('answers')) return next(e)
-    return narrowed($, e, questions($, e, all, how))
+    return narrowed($, e, questions($, e, all, how), all.map((q) => q.question).join('\n'))
   })
 
   // ---- A message another session or agent sent: its sender's name and its text, bright.
@@ -279,13 +282,31 @@ export const register: Register = (on) => {
   on('ui.render', { component: 'ToolResult', props: { tool: 'Skill' } }, async ($, e, next) => hiddenResult($, e, next, 'skill'))
 
   // ---- Count lines (`Ran 2 shell commands`): hidden once the run is over and nothing in it failed.
+  // One with a failure in it stays the engine's, and says under it which call failed: the engine's
+  // line counts the failures and names none.
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
     const p = e.props
-    if (p.isExpanded || p.isActive || p.isCallsOnly !== true || !isOn('counts')) return next(e)
-    const { Box } = $.ui.resolve(e)
-    return <Box display="none" />
+    if (p.isExpanded || p.isActive || !isOn('counts')) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    if (p.isCallsOnly === true) return <Box display="none" />
+    const failed = p.calls.filter((c) => c.isErrored || c.isInterrupted)
+    if (failed.length === 0) return next(e)
+    const room = roomOf(e) - FAILED_LEAD.length - 2
+    return (
+      <Box flexDirection="column">
+        {await next(e)}
+        {failed.slice(0, FAILED_SHOWN).map((c, i) => (
+          <Text key={`failed-${i}`} dimColor>{FAILED_LEAD}<Text color="red">{'✗ '}</Text>{cutTo(failedTitle(c, cwd, home), room)}</Text>
+        ))}
+        {failed.length > FAILED_SHOWN ? <Text dimColor>{`${FAILED_LEAD}and ${failed.length - FAILED_SHOWN} more`}</Text> : null}
+      </Box>
+    )
   })
 }
+
+// Under a count line with failures: the lead of each named call, and how many are named.
+const FAILED_LEAD = '  ⎿  '
+const FAILED_SHOWN = 3
 
 // The widths the panel steps through; 0 is the screen's.
 const WIDTHS = [0, 120, 100, 80]
@@ -296,8 +317,13 @@ const columnsOf = (e: Sized): number => e.viewport?.columns ?? 1000
 // A Button's text wraps whatever its Text's `wrap` says (lab, 2.1.333), so a one-line row is cut here.
 const roomOf = (e: Sized): number => Math.min(columnsOf(e), width || 1000) - 1
 
-/** A drawing kept to the width set. Padding, not a width: the engine's own drawing takes no sized Box. */
-function narrowed($: EngineInterface, e: any, tree: any) {
+/**
+ * A drawing kept to the width set. Padding, not a width: the engine's own drawing takes no sized Box.
+ * `text` is the markdown drawn: where it holds a table the drawing is left at the screen's width, since
+ * the engine lays a table out for the screen and the padding would break every row of it.
+ */
+function narrowed($: EngineInterface, e: any, tree: any, text?: string) {
+  if (text !== undefined && hasTable(text)) return tree
   const spare = width === 0 || killed || mode === 'off' ? 0 : columnsOf(e) - width
   if (spare <= 0) return tree
   const { Box } = $.ui.resolve(e as RenderInput<'ToolUse'>)
@@ -346,7 +372,7 @@ async function peerRow($: EngineInterface, e: RenderInput<'UserMessage'>, next: 
       <Text color="magenta" bold>{`◆ ${e.props.from.name}`}</Text>
       <Box paddingLeft={2} flexDirection="column"><Markdown text={e.props.text} /></Box>
     </Box>
-  ))
+  ), e.props.text)
 }
 
 // Right of a call's text: its added and removed lines, five cells each, and no further out than this.
@@ -354,22 +380,19 @@ const COUNTS = 10
 const FURTHEST = 120
 
 /** One line for a call: its tool's name, or an arrow under the call above; what it did; the lines it changed. */
-function callLine($: EngineInterface, e: UseRow, name: string, c: { added?: number; removed?: number }, parts: { text: string; color?: 'cyan'; isDim?: boolean }[], onPress: () => void) {
+function callLine($: EngineInterface, e: UseRow, name: string, c: { added?: number; removed?: number }, parts: Part[], onPress: () => void) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const at = placed(e.requestId)
-  let room = Math.max(8, Math.min(roomOf(e), FURTHEST) - '● Bash '.length - COUNTS - 1)
+  const room = Math.max(8, Math.min(roomOf(e), FURTHEST) - '● Bash '.length - COUNTS - 1)
+  const texts = fitParts(parts, room)
+  const spare = room - texts.reduce((n, t) => n + [...t].length, 0)
   return (
     <Box marginTop={at.isFirst ? 1 : 0}>
       <Button key={`noise-open-${e.requestId}`} plain onPress={onPress}>
         {at.isNamed ? <Text color="green">{'● '}</Text> : null}
         <Text color="blue">{at.isNamed ? `${name} ` : '     › '}</Text>
-        {parts.map((p, i) => {
-          const isLong = [...p.text].length > room
-          const text = !isLong ? p.text : p.isDim ? '' : p.color === 'cyan' ? cutStart(p.text, room) : cutTo(p.text, room)
-          room -= [...text].length
-          return text === '' ? null : <Text key={`p${i}`} color={p.color} dimColor={p.isDim === true}>{text}</Text>
-        })}
-        <Text>{' '.repeat(room + 1)}</Text>
+        {parts.map((p, i) => (texts[i] === '' ? null : <Text key={`p${i}`} color={p.color} dimColor={p.isDim === true}>{texts[i]}</Text>))}
+        <Text>{' '.repeat(Math.max(0, spare) + 1)}</Text>
         <Text color="green">{` ${countCell('+', c.added)}`}</Text>
         <Text color="red">{` ${countCell('-', c.removed)}`}</Text>
       </Button>
